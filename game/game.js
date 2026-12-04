@@ -1,669 +1,901 @@
+// Starfall Survey — chart the Vesper Reach.
+// Fly the scan skiff ISS Meridian across one sector, scan fourteen sites,
+// mind the fuel. Static canvas, no build step, no network, no assets.
+
 "use strict";
-/* ================================================================
-   STARFALL SURVEY — mapping the Vesper Reach
-   A single-file canvas game: no assets, no network. Stars, worlds,
-   nebulae and bleeps are all cooked up by this script while it runs.
-   ----------------------------------------------------------------
-   You fly the survey skiff ISS Meridian. Hop between the Reach's 14
-   sites, scan each one to fill the log, and watch the tanks: engines
-   and scanners drink FUEL, while gas giants and ocean worlds pour
-   some of it back.
-   Keys: W A S D or arrows steer · E or SPACE scans · click plots a
-   course · F hands the helm to the autopilot.
-   ================================================================ */
 
-const cv = document.querySelector("#game");
-const gx = cv.getContext("2d");
+var WORLD_W = 4200;
+var WORLD_H = 3150;
+var SECTOR_SEED = 20261204;
+var TURN_RATE = 2.6;
+var THRUST_ACCEL = 210;
+var THRUST_BURN = 1.7;
+var AUTO_BURN = 1.4;
+var SURVEY_SECONDS = 1.15;
+var SURVEY_COST = 2;
+var MAX_FUEL = 120;
 
-let vw = 1280, vh = 720;
-function fitView() {
-  vw = window.innerWidth || 1280;
-  vh = window.innerHeight || 720;
-  cv.width = vw;
-  cv.height = vh;
-}
-window.addEventListener("resize", fitView);
-fitView();
-
-/* ---- seeded random (mulberry32), so the Reach never changes ---- */
-function makeRng(seed) {
-  let s = seed >>> 0;
+// A tiny deterministic generator (rng32): the same Reach on every visit.
+function rng32(seed) {
+  var a = seed >>> 0;
   return function () {
-    s = (s + 0x6D2B79F5) | 0;
-    let t = Math.imul(s ^ (s >>> 15), 1 | s);
+    a |= 0;
+    a = (a + 0x6d2b79f5) | 0;
+    var t = Math.imul(a ^ (a >>> 15), 1 | a);
     t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
 }
-const rnd = makeRng(20261204);
 
-/* ---- the sector ---- */
-const SECTOR_W = 4200, SECTOR_H = 3150;
+var rng = rng32(SECTOR_SEED);
 
-/* backdrop stars in three drifting sheets: x, y, size, shimmer phase */
-const starSheets = [];
-[420, 300, 190].forEach(function (count, sheet) {
-  const dots = [];
-  for (let i = 0; i < count; i++) {
-    dots.push([rnd() * SECTOR_W, rnd() * SECTOR_H, 0.6 + rnd() * (0.7 + sheet * 0.55), rnd() * Math.PI * 2]);
-  }
-  starSheets.push(dots);
-});
-/* soft colour clouds: x, y, radius, hue */
-const clouds = [];
-for (let i = 0; i < 9; i++) {
-  clouds.push([rnd() * SECTOR_W, rnd() * SECTOR_H, 260 + rnd() * 420, [262, 199, 318, 174, 222, 285][i % 6]]);
-}
-
-/* ---- the 14 sites ----
-   Each row: name, kind, x, y, radius, light colour, dark colour,
-   survey payout [data, salvage, fuel], and the log line it writes. */
-const SITE_ROWS = [
-  ["Kharos", "ember", 620, 540, 46, "#ffb066", "#7a2d12", [8, 3, 0], "A cinder world still warm from its making. Basalt seas tick as they cool."],
-  ["Pelagia", "ocean", 1180, 390, 58, "#7fd4ff", "#0b3d91", [10, 0, 14], "One ocean, no shores. Something long and silver keeps pace below the swell."],
-  ["Verdance", "verdant", 1780, 760, 52, "#9fe870", "#14532d", [12, 0, 6], "Forests the size of continents breathe out clouds in slow rhythm."],
-  ["Auriga Prime", "giant", 2560, 520, 88, "#ffd9a0", "#8a5a2b", [9, 0, 30], "A banded giant. The scoop drinks deep: helium, weather, and old sunlight."],
-  ["Sable Reach", "desert", 3350, 700, 48, "#f2cf8f", "#8a5a1e", [7, 5, 0], "Dunes mapped from orbit spell nothing. The crew agrees not to check twice."],
-  ["Cryon", "ice", 760, 1420, 50, "#eaf7ff", "#3d6e9e", [11, 2, 4], "Cracks in the ice glow faintly blue. The glow pulses. We logged it and left."],
-  ["Hollow Choir", "station", 1560, 1380, 30, "#cfd8e3", "#4a5568", [14, 12, 0], "A derelict relay, still broadcasting a hymn in a dead frequency. Salvage: its choir of spare parts."],
-  ["Vesper Signal", "anomaly", 2180, 1620, 36, "#e3b0ff", "#5b21b6", [22, 0, 0], "The signal counts down in primes. When we answered, it started counting up."],
-  ["Threnody Fields", "field", 2920, 1420, 95, "#b8c4ce", "#54606c", [6, 14, 0], "A slow wreck-field of ice and iron. Every rock we tapped rang like a bell."],
-  ["Lumin", "crystal", 3620, 1560, 44, "#a5f3fc", "#155e75", [13, 6, 0], "Crystal spires split starlight into weather you can hear. The hull hums in sympathy."],
-  ["Mirelle", "toxic", 980, 2280, 54, "#d9f99d", "#3f6212", [10, 4, 8], "Acid rain writes and erases the same mountains forever. Samples sealed, twice."],
-  ["Ostara", "ringed", 1900, 2380, 62, "#fbcfe8", "#9d2c6d", [12, 0, 10], "A garden world wearing its moon as a ring. Pollen drifts up through the weather."],
-  ["Rustbucket Verge", "station", 2820, 2260, 28, "#fca5a5", "#7f1d1d", [8, 16, 0], "An old hauler, doors open, dinner still set for a crew of six. Salvage taken with respect."],
-  ["Nyx Harbor", "giant", 3560, 2520, 70, "#a5b4fc", "#312e81", [10, 0, 26], "A dark giant at the Reach's edge. Its storms keep the harbor lights of nothing at all."],
+// The fourteen sites of the Reach: name, kind, spot, radius, colours, yield,
+// and one original sentence for the discovery log.
+var sites = [
+  { name: "Kharos", kind: "ember", x: 620, y: 540, r: 46, light: "#ffb066", dark: "#7a2d12", data: 8, salvage: 3, fuel: 0, find: "An ember world of cracked crust and slow rivers of fire.", surveyed: false },
+  { name: "Pelagia", kind: "ocean", x: 1180, y: 390, r: 58, light: "#7fd4ff", dark: "#0b3d91", data: 10, salvage: 0, fuel: 14, find: "Blue seas hide warm currents and a soft glow below.", surveyed: false },
+  { name: "Verdance", kind: "verdant", x: 1780, y: 760, r: 52, light: "#9fe870", dark: "#14532d", data: 12, salvage: 0, fuel: 6, find: "Green canopies breathe over a world that smells of rain.", surveyed: false },
+  { name: "Auriga Prime", kind: "giant", x: 2560, y: 520, r: 88, light: "#ffd9a0", dark: "#8a5a2b", data: 9, salvage: 0, fuel: 30, find: "Bands of gold roll around a giant that swallows fleets.", surveyed: false },
+  { name: "Sable Reach", kind: "desert", x: 3350, y: 700, r: 48, light: "#f2cf8f", dark: "#8a5a1e", data: 7, salvage: 5, fuel: 0, find: "Rust-red dunes shift under a pale sun, hiding old wrecks.", surveyed: false },
+  { name: "Cryon", kind: "ice", x: 760, y: 1420, r: 50, light: "#eaf7ff", dark: "#3d6e9e", data: 11, salvage: 2, fuel: 4, find: "A frozen mirror world, its ice plains catching starlight.", surveyed: false },
+  { name: "Hollow Choir", kind: "station", x: 1560, y: 1380, r: 30, light: "#cfd8e3", dark: "#4a5568", data: 14, salvage: 12, fuel: 0, find: "A silent relay hums on dead channels, its holds full of salvage.", surveyed: false },
+  { name: "Vesper Signal", kind: "anomaly", x: 2180, y: 1620, r: 36, light: "#e3b0ff", dark: "#5b21b6", data: 22, salvage: 0, fuel: 0, find: "Something out here broadcasts a pattern no one has decoded.", surveyed: false },
+  { name: "Threnody Fields", kind: "field", x: 2920, y: 1420, r: 95, light: "#b8c4ce", dark: "#54606c", data: 6, salvage: 14, fuel: 0, find: "A slow graveyard of broken hulls, rich with spare parts.", surveyed: false },
+  { name: "Lumin", kind: "crystal", x: 3620, y: 1560, r: 44, light: "#a5f3fc", dark: "#155e75", data: 13, salvage: 6, fuel: 0, find: "Crystal spires sing in the dark, throwing cold rainbows.", surveyed: false },
+  { name: "Mirelle", kind: "toxic", x: 980, y: 2280, r: 54, light: "#d9f99d", dark: "#3f6212", data: 10, salvage: 4, fuel: 8, find: "Green fog wraps a world of bubbling pools and strange life.", surveyed: false },
+  { name: "Ostara", kind: "ringed", x: 1900, y: 2380, r: 62, light: "#fbcfe8", dark: "#9d2c6d", data: 12, salvage: 0, fuel: 10, find: "A garden world ringed in pink light, its oceans calm.", surveyed: false },
+  { name: "Rustbucket Verge", kind: "station", x: 2820, y: 2260, r: 28, light: "#fca5a5", dark: "#7f1d1d", data: 8, salvage: 16, fuel: 0, find: "A gutted hauler drifts with open bays, waiting to be stripped.", surveyed: false },
+  { name: "Nyx Harbor", kind: "giant", x: 3560, y: 2520, r: 70, light: "#a5b4fc", dark: "#312e81", data: 10, salvage: 0, fuel: 26, find: "A dark giant broods at the edge, its storms deep and unlit.", surveyed: false }
 ];
-const SITES = SITE_ROWS.map(function (row) {
-  return {
-    name: row[0], kind: row[1], x: row[2], y: row[3], r: row[4],
-    c1: row[5], c2: row[6],
-    yields: { data: row[7][0], salvage: row[7][1], fuel: row[7][2] },
-    note: row[8], surveyed: false, scanT: 0,
-  };
+
+// Deterministic surface detail for every site, drawn from its own seeded stream.
+sites.forEach(function (site, idx) {
+  var sr = rng32(SECTOR_SEED + idx * 977 + 13);
+  var i;
+  site.blobs = [];
+  site.streaks = [];
+  site.bands = [];
+  for (i = 0; i < 6; i++) site.blobs.push({ ang: sr() * Math.PI * 2, d2: 0.15 + sr() * 0.6, rad: 0.12 + sr() * 0.22 });
+  for (i = 0; i < 7; i++) site.streaks.push(sr() * Math.PI * 2);
+  for (i = 0; i < 5; i++) site.bands.push(-0.8 + sr() * 1.6);
 });
 
-/* rubble drifting around the wreck-field */
-const field = SITES.find(function (s) { return s.kind === "field"; });
-const rocks = [];
-for (let i = 0; i < 46; i++) {
-  const ang = rnd() * Math.PI * 2, dist = Math.sqrt(rnd()) * field.r;
-  rocks.push({ x: field.x + Math.cos(ang) * dist, y: field.y + Math.sin(ang) * dist, r: 3 + rnd() * 9, rot: rnd() * Math.PI });
-}
-
-/* ---- flight state ---- */
-const craft = { x: 400, y: 940, vx: 0, vy: 0, heading: -0.5 };
-const stores = { fuel: 100, data: 0, salvage: 0 };
-let charted = 0;
-let points = 0;
-var waypoint = null;   // {x, y, site} — picked with a mouse click
+// Ship, resources and session state.
+var ship = { x: 400, y: 940, vx: 0, vy: 0, heading: -0.5 };
+var res = { fuel: 100, data: 0, salvage: 0, score: 0 };
+var waypoint = null;
 var autopilot = false;
-let scanning = null;   // site currently being scanned
-let scanDone = 0;      // 0..1 progress of the active scan
-let shout = null;      // {title, sub, t} big centre-screen message
-let finished = false;
-const logLines = [];
-const motes = [];
-const pressed = {};
-let pointer = { x: 0, y: 0, wx: 0, wy: 0, hover: null };
-let clock = 0;
+var scan = null;
+var logLines = [];
+var dots = [];
+var banner = null;
+var keys = {};
+var hov = null;
+var mx = 0;
+var my = 0;
+var cam = { x: 0, y: 0 };
+var nowSec = 0;
+var burn = false;
 
-function noteLog(text) { logLines.push(text); if (logLines.length > 40) logLines.shift(); }
-noteLog("ISS MERIDIAN — survey of the Vesper Reach begins.");
-noteLog("Chart all " + SITES.length + " sites. Mind the fuel gauge:");
-noteLog("thrust and scans burn fuel; giants and seas give it back.");
+var canvas = document.getElementById("game");
+var ctx = canvas.getContext("2d");
 
-function completeSurvey(site) {
-  site.surveyed = true;
-  charted++;
-  stores.data += site.yields.data;
-  stores.salvage += site.yields.salvage;
-  stores.fuel = Math.min(120, stores.fuel + site.yields.fuel);
-  points += 100 + site.yields.data * 5 + site.yields.salvage * 4;
-  noteLog("SURVEYED " + site.name + "  +" + site.yields.data + " DATA" +
-    (site.yields.salvage ? "  +" + site.yields.salvage + " SALVAGE" : "") +
-    (site.yields.fuel ? "  +" + site.yields.fuel + " FUEL" : ""));
-  noteLog("  " + site.note);
-  shout = { title: site.name.toUpperCase() + " SURVEYED", sub: charted + " of " + SITES.length + " sites charted", t: 0 };
-  sparks(site.x, site.y, site.c1, 26);
-  beep(site.kind === "anomaly" ? 220 : 520);
-  if (charted === SITES.length && !finished) {
-    finished = true;
-    shout = { title: "THE VESPER REACH IS CHARTED", sub: "Final score " + points + " — the Meridian comes home famous", t: 0 };
-    noteLog("ALL SITES CHARTED. The Reach is ours, politely.");
+function fit() {
+  canvas.width = window.innerWidth;
+  canvas.height = window.innerHeight;
+}
+window.addEventListener("resize", fit);
+fit();
+
+// Parallax starfield: three bands of stars, the nearer ones drifting fastest.
+function makeStars(count) {
+  var out = [];
+  for (var i = 0; i < count; i++) {
+    out.push({ x: rng() * WORLD_W, y: rng() * WORLD_H, r: 0.6 + rng() * 1.5, tw: rng() * Math.PI * 2 });
   }
+  return out;
+}
+var starBands = [
+  { pts: makeStars(420), par: 0.18, alpha: 0.9 },
+  { pts: makeStars(300), par: 0.42, alpha: 0.65 },
+  { pts: makeStars(190), par: 0.68, alpha: 0.5 }
+];
+
+// Nine soft nebula clouds, each with its own hue.
+var nebulae = [];
+var nebCols = ["#7c3aed", "#0ea5e9", "#14b8a6", "#ec4899", "#6366f1", "#22d3ee", "#a855f7", "#3b82f6", "#f472b6"];
+for (var ni = 0; ni < 9; ni++) {
+  nebulae.push({ x: rng() * WORLD_W, y: rng() * WORLD_H, r: 320 + rng() * 380, col: nebCols[ni] });
 }
 
-/* ---- bleeps, synthesized on the fly (no sound files) ---- */
-let audio = null;
-function beep(freq) {
-  try {
-    if (!audio) audio = new (window.AudioContext || window.webkitAudioContext)();
-    const osc = audio.createOscillator(), gain = audio.createGain();
-    osc.type = "sine"; osc.frequency.value = freq;
-    gain.gain.setValueAtTime(0.05, audio.currentTime);
-    gain.gain.exponentialRampToValueAtTime(0.001, audio.currentTime + 0.25);
-    osc.connect(gain); gain.connect(audio.destination);
-    osc.start(); osc.stop(audio.currentTime + 0.26);
-  } catch (err) { /* sound is garnish, never a blocker */ }
+// Forty-six tumbling rocks scattered around the Threnody Fields.
+var debris = [];
+var fieldSite = sites[8];
+for (var di = 0; di < 46; di++) {
+  var da = rng() * Math.PI * 2;
+  var dd = 30 + rng() * 170;
+  var corners = [];
+  var ci;
+  for (ci = 0; ci < 6; ci++) corners.push({ a: (ci / 6) * Math.PI * 2, k: 0.6 + rng() * 0.7 });
+  debris.push({ x: fieldSite.x + Math.cos(da) * dd, y: fieldSite.y + Math.sin(da) * dd, r: 2 + rng() * 7, rot: rng() * Math.PI, spin: (rng() - 0.5) * 0.5, corners: corners });
 }
 
-/* ---- burst motes ---- */
-function sparks(x, y, colour, n) {
-  for (let i = 0; i < n; i++) {
-    const a = rnd() * Math.PI * 2, sp = 30 + rnd() * 120;
-    motes.push({ x, y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, life: 0.9 + rnd() * 0.7, t: 0, colour, r: 1 + rnd() * 2.2 });
-  }
+// ---- small helpers -------------------------------------------------------
+
+function cl(v, lo, hi) { return v < lo ? lo : v > hi ? hi : v; }
+function d2(x1, y1, x2, y2) { var dx = x2 - x1, dy = y2 - y1; return Math.sqrt(dx * dx + dy * dy); }
+function angTo(x1, y1, x2, y2) { return Math.atan2(y2 - y1, x2 - x1); }
+function adiff(from, to) {
+  var d = to - from;
+  while (d > Math.PI) d -= Math.PI * 2;
+  while (d < -Math.PI) d += Math.PI * 2;
+  return d;
 }
-
-/* ---- controls ---- */
-window.addEventListener("keydown", function (e) {
-  const k = e.key.toLowerCase();
-  pressed[k] = true;
-  if (k === " " || k.indexOf("arrow") === 0) e.preventDefault();
-  if (k === "f") autopilot = !autopilot;
-  if (k === "e" || e.key === " ") attemptScan();
-});
-window.addEventListener("keyup", function (e) { pressed[e.key.toLowerCase()] = false; });
-cv.addEventListener("mousemove", function (e) { pointer.x = e.clientX; pointer.y = e.clientY; });
-cv.addEventListener("click", function () {
-  const wx = pointer.wx, wy = pointer.wy;
-  const site = siteNear(wx, wy, 60);
-  if (site && withinScan(site)) { beginScan(site); return; }
-  waypoint = site ? { x: site.x, y: site.y, site: site } : { x: wx, y: wy, site: null };
-  autopilot = true;
-  beep(660);
-});
-
-function siteNear(x, y, pad) {
-  let best = null, bd = 1e12;
-  for (const s of SITES) {
-    const d = Math.hypot(s.x - x, s.y - y);
-    if (d < s.r + pad && d < bd) { bd = d; best = s; }
+function doneCount() {
+  var n = 0;
+  for (var i = 0; i < sites.length; i++) if (sites[i].surveyed) n++;
+  return n;
+}
+function near(x, y, extra) {
+  var best = null, bestD = Infinity;
+  for (var i = 0; i < sites.length; i++) {
+    var s = sites[i];
+    var d = d2(x, y, s.x, s.y);
+    if (d <= s.r + extra && d < bestD) { best = s; bestD = d; }
   }
   return best;
 }
-function closestSite() {
-  let best = null, bd = 1e12;
-  for (const s of SITES) {
-    const d = Math.hypot(s.x - craft.x, s.y - craft.y);
-    if (d < bd) { bd = d; best = s; }
-  }
-  return { site: best, dist: bd };
+
+// ---- sound: tiny WebAudio bleeps, no audio files --------------------------
+
+var audioCtx = null;
+function audio() {
+  try {
+    if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    if (audioCtx.state === "suspended") audioCtx.resume();
+  } catch (e) { audioCtx = null; }
 }
-function withinScan(site) {
-  return Math.hypot(site.x - craft.x, site.y - craft.y) < site.r + 150;
-}
-function attemptScan() {
-  const found = closestSite().site;
-  if (found && !found.surveyed && withinScan(found)) beginScan(found);
-}
-function beginScan(site) {
-  if (scanning || stores.fuel < 2) return;
-  scanning = site; scanDone = 0; stores.fuel -= 2; beep(440);
+function beep(freq, dur, delay) {
+  try {
+    audio();
+    if (!audioCtx) return;
+    var t0 = audioCtx.currentTime + (delay || 0);
+    var osc = audioCtx.createOscillator();
+    var gain = audioCtx.createGain();
+    osc.type = "sine";
+    osc.frequency.value = freq;
+    gain.gain.setValueAtTime(0.0001, t0);
+    gain.gain.exponentialRampToValueAtTime(0.12, t0 + 0.02);
+    gain.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+    osc.connect(gain);
+    gain.connect(audioCtx.destination);
+    osc.start(t0);
+    osc.stop(t0 + dur + 0.05);
+  } catch (e) { /* sound is decoration; it must never break the game */ }
 }
 
-/* ---- simulation step ---- */
-function step(dt) {
-  clock += dt;
-  const turnRate = 2.6, push = 210;
-  let firing = false;
-  if (pressed["a"] || pressed["arrowleft"]) craft.heading -= turnRate * dt;
-  if (pressed["d"] || pressed["arrowright"]) craft.heading += turnRate * dt;
-  if ((pressed["w"] || pressed["arrowup"]) && stores.fuel > 0) {
-    craft.vx += Math.cos(craft.heading) * push * dt;
-    craft.vy += Math.sin(craft.heading) * push * dt;
-    stores.fuel = Math.max(0, stores.fuel - 1.7 * dt);
-    firing = true;
-  }
-  if (pressed["s"] || pressed["arrowdown"]) { craft.vx *= 1 - 1.8 * dt; craft.vy *= 1 - 1.8 * dt; }
+// ---- input ----------------------------------------------------------------
 
-  if (autopilot && waypoint) {
-    const dx = waypoint.x - craft.x, dy = waypoint.y - craft.y;
-    const dist = Math.hypot(dx, dy);
-    const want = Math.atan2(dy, dx);
-    let diff = want - craft.heading;
-    while (diff > Math.PI) diff -= Math.PI * 2;
-    while (diff < -Math.PI) diff += Math.PI * 2;
-    craft.heading += Math.max(-turnRate * dt, Math.min(turnRate * dt, diff));
-    const stopAt = waypoint.site ? waypoint.site.r + 120 : 30;
-    if (dist > stopAt && stores.fuel > 0) {
-      craft.vx += Math.cos(craft.heading) * push * 0.85 * dt;
-      craft.vy += Math.sin(craft.heading) * push * 0.85 * dt;
-      stores.fuel = Math.max(0, stores.fuel - 1.4 * dt);
-      firing = true;
+function keyOf(e) {
+  if (e.code) return e.code;
+  var k = e.key || "";
+  if (k === " ") return "Space";
+  if (k.length === 1) return "Key" + k.toUpperCase();
+  return k;
+}
+
+window.addEventListener("keydown", function (e) {
+  var c = keyOf(e);
+  keys[c] = true;
+  if (c === "ArrowUp" || c === "ArrowDown" || c === "ArrowLeft" || c === "ArrowRight" || c === "Space") e.preventDefault();
+  if (c === "KeyE" || c === "Space") tryScan();
+  if (c === "KeyF") flipAuto();
+  audio();
+});
+window.addEventListener("keyup", function (e) { keys[keyOf(e)] = false; });
+
+function world(cx, cy) {
+  var rect = canvas.getBoundingClientRect();
+  return { x: cx - rect.left + cam.x, y: cy - rect.top + cam.y };
+}
+
+canvas.addEventListener("click", function (e) {
+  audio();
+  var w = world(e.clientX, e.clientY);
+  var hit = near(w.x, w.y, 60);
+  if (hit && !hit.surveyed) {
+    if (d2(ship.x, ship.y, hit.x, hit.y) <= hit.r + 150) {
+      scanSite(hit);
     } else {
-      craft.vx *= 1 - 2.2 * dt; craft.vy *= 1 - 2.2 * dt;
-      if (waypoint.site && !waypoint.site.surveyed && withinScan(waypoint.site)) { beginScan(waypoint.site); autopilot = false; }
-      if (dist <= stopAt && !waypoint.site) autopilot = false;
+      waypoint = { x: hit.x, y: hit.y, site: hit };
+      autopilot = true;
     }
+  } else {
+    waypoint = { x: w.x, y: w.y, site: null };
+    autopilot = true;
   }
+});
 
-  craft.x += craft.vx * dt; craft.y += craft.vy * dt;
-  craft.vx *= 1 - 0.12 * dt; craft.vy *= 1 - 0.12 * dt;
-  craft.x = Math.max(30, Math.min(SECTOR_W - 30, craft.x));
-  craft.y = Math.max(30, Math.min(SECTOR_H - 30, craft.y));
+canvas.addEventListener("mousemove", function (e) {
+  mx = e.clientX;
+  my = e.clientY;
+  var w = world(e.clientX, e.clientY);
+  hov = near(w.x, w.y, 60);
+});
 
-  if (firing && rnd() < 0.85) {
-    motes.push({
-      x: craft.x - Math.cos(craft.heading) * 16, y: craft.y - Math.sin(craft.heading) * 16,
-      vx: -craft.vx * 0.25 - Math.cos(craft.heading) * 60 + (rnd() - 0.5) * 26,
-      vy: -craft.vy * 0.25 - Math.sin(craft.heading) * 60 + (rnd() - 0.5) * 26,
-      life: 0.5 + rnd() * 0.4, t: 0, colour: "#ffb066", r: 1.6 + rnd() * 1.8,
+// ---- scan ---------------------------------------------------------------
+
+function tryScan() {
+  var best = null, bestD = Infinity;
+  for (var i = 0; i < sites.length; i++) {
+    var s = sites[i];
+    if (s.surveyed) continue;
+    var d = d2(ship.x, ship.y, s.x, s.y);
+    if (d <= s.r + 150 && d < bestD) { best = s; bestD = d; }
+  }
+  if (best) scanSite(best);
+}
+
+function scanSite(s) {
+  if (scan || s.surveyed) return false;
+  if (res.fuel <= 0) return false;
+  res.fuel = Math.max(0, res.fuel - SURVEY_COST);
+  scan = { site: s, t: 0 };
+  beep(440, 0.12, 0);
+  return true;
+}
+
+function doneScan() {
+  var s = scan.site;
+  scan = null;
+  s.surveyed = true;
+  res.data += s.data;
+  res.salvage += s.salvage;
+  res.fuel = Math.min(MAX_FUEL, res.fuel + s.fuel);
+  res.score += 100 + 5 * s.data + 4 * s.salvage;
+  logLines.push({ name: s.name, find: s.find });
+  pop(s.x, s.y, s.light);
+  beep(660, 0.15, 0);
+  beep(880, 0.22, 0.12);
+  raiseBanner(s.name.toUpperCase() + " SURVEYED", s.find, 4, false);
+  if (doneCount() === sites.length) {
+    raiseBanner("THE REACH IS CHARTED", "All 14 sites surveyed - the Vesper Reach is yours.", 0, true);
+  }
+}
+
+function flipAuto() {
+  if (waypoint) autopilot = !autopilot;
+  else autopilot = false;
+}
+
+function raiseBanner(title, sub, seconds, sticky) {
+  banner = { title: title, sub: sub, until: nowSec + seconds, sticky: !!sticky };
+}
+
+// ---- dots -------------------------------------------------------------
+
+function pop(x, y, col) {
+  for (var i = 0; i < 42; i++) {
+    var a = Math.random() * Math.PI * 2;
+    var sp = 40 + Math.random() * 160;
+    dots.push({ x: x, y: y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, life: 0.8, max: 0.8, size: 2 + Math.random() * 3, col: col });
+  }
+}
+
+function puff() {
+  var bx = ship.x - Math.cos(ship.heading) * 14;
+  var by = ship.y - Math.sin(ship.heading) * 14;
+  for (var i = 0; i < 2; i++) {
+    dots.push({
+      x: bx + (Math.random() - 0.5) * 4, y: by + (Math.random() - 0.5) * 4,
+      vx: -Math.cos(ship.heading) * 90 + (Math.random() - 0.5) * 40,
+      vy: -Math.sin(ship.heading) * 90 + (Math.random() - 0.5) * 40,
+      life: 0.45, max: 0.45, size: 2 + Math.random() * 2,
+      col: Math.random() < 0.5 ? "#ffb066" : "#ffd166"
     });
   }
+}
 
-  if (scanning) {
-    scanDone += dt / 1.15;
-    scanning.scanT = scanDone;
-    if (scanDone >= 1) { const s = scanning; scanning = null; scanDone = 0; s.scanT = 0; completeSurvey(s); }
+function stepDots(dt) {
+  for (var i = dots.length - 1; i >= 0; i--) {
+    var p = dots[i];
+    p.x += p.vx * dt;
+    p.y += p.vy * dt;
+    p.vx *= Math.exp(-1.2 * dt);
+    p.vy *= Math.exp(-1.2 * dt);
+    p.life -= dt;
+    if (p.life <= 0) dots.splice(i, 1);
   }
-
-  for (let i = motes.length - 1; i >= 0; i--) {
-    const p = motes[i]; p.t += dt;
-    if (p.t >= p.life) { motes.splice(i, 1); continue; }
-    p.x += p.vx * dt; p.y += p.vy * dt;
-  }
-  if (shout) { shout.t += dt; if (shout.t > 3.4) shout = null; }
-
-  pointer.wx = pointer.x + viewX(); pointer.wy = pointer.y + viewY();
-  pointer.hover = siteNear(pointer.wx, pointer.wy, 26);
 }
 
-function viewX() { return Math.max(0, Math.min(SECTOR_W - vw, craft.x - vw / 2)); }
-function viewY() { return Math.max(0, Math.min(SECTOR_H - vh, craft.y - vh / 2)); }
+// ---- simulation -----------------------------------------------------------
 
-/* ---- staged tableaus for the screenshots (?scene=1|2|3) ---- */
-const query = new URLSearchParams(location.search);
-const scene = query.get("scene") || "play";
-function markSurveyed(site, quiet) {
-  site.surveyed = true; charted++;
-  stores.data += site.yields.data; stores.salvage += site.yields.salvage;
-  stores.fuel = Math.min(120, stores.fuel + site.yields.fuel);
-  points += 100 + site.yields.data * 5 + site.yields.salvage * 4;
-  if (!quiet) { noteLog("SURVEYED " + site.name + "  +" + site.yields.data + " DATA"); noteLog("  " + site.note); }
-}
-const findSite = function (n) { return SITES.find(function (s) { return s.name === n; }); };
-if (scene === "1") {
-  markSurveyed(findSite("Kharos"));
-  stores.fuel = 96;
-  craft.x = 830; craft.y = 510; craft.heading = 3.0;
-  shout = { title: "THE VESPER REACH", sub: "Chart all 14 sites — click a world to set course, E to survey", t: 0 };
-} else if (scene === "2") {
-  markSurveyed(findSite("Kharos")); markSurveyed(findSite("Pelagia")); markSurveyed(findSite("Verdance"));
-  stores.fuel = 88;
-  craft.x = 2770; craft.y = 490; craft.heading = 3.0;
-  waypoint = { x: findSite("Vesper Signal").x, y: findSite("Vesper Signal").y, site: findSite("Vesper Signal") };
-  shout = { title: "AURIGA PRIME", sub: "Fuel scoop open — course laid for the Vesper Signal", t: 0 };
-} else if (scene === "3") {
-  ["Kharos", "Pelagia", "Verdance", "Auriga Prime", "Sable Reach", "Cryon", "Hollow Choir", "Threnody Fields", "Lumin", "Mirelle", "Ostara", "Rustbucket Verge"].forEach(function (n) { markSurveyed(findSite(n)); });
-  stores.fuel = 74;
-  craft.x = 2390; craft.y = 1590; craft.heading = 2.9;
-  shout = { title: "THE VESPER SIGNAL", sub: "One site left in the Reach — Nyx Harbor waits at the edge", t: 0 };
-}
+function update(dt) {
+  nowSec += dt;
+  var left = keys["KeyA"] || keys["ArrowLeft"];
+  var right = keys["KeyD"] || keys["ArrowRight"];
+  var thrustKey = keys["KeyW"] || keys["ArrowUp"];
+  var brakeKey = keys["KeyS"] || keys["ArrowDown"];
+  burn = false;
 
-/* ---- painting ---- */
-function paintWorld(s) {
-  const g = gx.createRadialGradient(s.x - s.r * 0.35, s.y - s.r * 0.35, s.r * 0.15, s.x, s.y, s.r);
-  g.addColorStop(0, s.c1); g.addColorStop(1, s.c2);
-  gx.save();
-  gx.shadowColor = s.c1; gx.shadowBlur = 34;
-  gx.fillStyle = g;
-  gx.beginPath(); gx.arc(s.x, s.y, s.r, 0, Math.PI * 2); gx.fill();
-  gx.restore();
-  /* dusk falling on one side */
-  const sh = gx.createRadialGradient(s.x + s.r * 0.55, s.y + s.r * 0.4, s.r * 0.2, s.x, s.y, s.r * 1.25);
-  sh.addColorStop(0, "rgba(2,6,20,0.55)"); sh.addColorStop(0.55, "rgba(2,6,20,0.12)"); sh.addColorStop(1, "rgba(2,6,20,0)");
-  gx.fillStyle = sh;
-  gx.beginPath(); gx.arc(s.x, s.y, s.r, 0, Math.PI * 2); gx.fill();
-  /* terrain marks, clipped to the disc */
-  gx.save();
-  gx.beginPath(); gx.arc(s.x, s.y, s.r, 0, Math.PI * 2); gx.clip();
-  if (s.kind === "giant") {
-    gx.globalAlpha = 0.16; gx.fillStyle = "#ffffff";
-    for (let i = -3; i <= 3; i++) gx.fillRect(s.x - s.r, s.y + i * s.r * 0.24 - 3, s.r * 2, 6 + (i % 2) * 4);
-    gx.globalAlpha = 0.25; gx.fillStyle = s.c2;
-    gx.beginPath(); gx.ellipse(s.x + s.r * 0.3, s.y + s.r * 0.28, s.r * 0.22, s.r * 0.1, 0, 0, Math.PI * 2); gx.fill();
-  } else if (s.kind === "ocean" || s.kind === "verdant") {
-    gx.globalAlpha = 0.35; gx.fillStyle = s.kind === "ocean" ? "#14532d" : "#fef9c3";
-    for (let i = 0; i < 5; i++) {
-      const bx = s.x + Math.sin(i * 2.4 + s.x) * s.r * 0.5, by = s.y + Math.cos(i * 1.9 + s.y) * s.r * 0.5;
-      gx.beginPath(); gx.ellipse(bx, by, s.r * (0.16 + (i % 3) * 0.05), s.r * 0.1, i, 0, Math.PI * 2); gx.fill();
+  if (autopilot && waypoint) {
+    var stopD = waypoint.site ? waypoint.site.r + 120 : 30;
+    var d = d2(ship.x, ship.y, waypoint.x, waypoint.y);
+    if (d <= stopD) {
+      var target = waypoint.site;
+      waypoint = null;
+      autopilot = false;
+      if (target && !target.surveyed) scanSite(target);
+    } else {
+      var want = angTo(ship.x, ship.y, waypoint.x, waypoint.y);
+      var diff = adiff(ship.heading, want);
+      var step = TURN_RATE * dt;
+      ship.heading += cl(diff, -step, step);
+      if (Math.abs(diff) < 0.35 && res.fuel > 0) {
+        ship.vx += Math.cos(ship.heading) * THRUST_ACCEL * 0.85 * dt;
+        ship.vy += Math.sin(ship.heading) * THRUST_ACCEL * 0.85 * dt;
+        res.fuel = Math.max(0, res.fuel - AUTO_BURN * dt);
+        burn = true;
+      }
     }
-  } else if (s.kind === "ember") {
-    gx.globalAlpha = 0.5; gx.strokeStyle = "#ff7847"; gx.lineWidth = 2;
-    for (let i = 0; i < 4; i++) {
-      gx.beginPath();
-      gx.moveTo(s.x - s.r * 0.6 + i * 8, s.y - s.r * 0.3 + i * s.r * 0.18);
-      gx.lineTo(s.x - s.r * 0.1 + i * 10, s.y + s.r * 0.05 + i * s.r * 0.12);
-      gx.lineTo(s.x + s.r * 0.45, s.y - s.r * 0.12 + i * s.r * 0.16);
-      gx.stroke();
+  } else {
+    if (left) ship.heading -= TURN_RATE * dt;
+    if (right) ship.heading += TURN_RATE * dt;
+    if (thrustKey && res.fuel > 0) {
+      ship.vx += Math.cos(ship.heading) * THRUST_ACCEL * dt;
+      ship.vy += Math.sin(ship.heading) * THRUST_ACCEL * dt;
+      res.fuel = Math.max(0, res.fuel - THRUST_BURN * dt);
+      burn = true;
     }
-  } else if (s.kind === "ice" || s.kind === "crystal") {
-    gx.globalAlpha = 0.4; gx.strokeStyle = "#ffffff"; gx.lineWidth = 1.4;
-    for (let i = 0; i < 5; i++) {
-      gx.beginPath();
-      gx.moveTo(s.x - s.r * 0.7 + i * s.r * 0.3, s.y - s.r * 0.5);
-      gx.lineTo(s.x - s.r * 0.3 + i * s.r * 0.26, s.y + s.r * 0.45);
-      gx.stroke();
+    if (brakeKey) {
+      var bf = Math.exp(-3.0 * dt);
+      ship.vx *= bf;
+      ship.vy *= bf;
     }
-  } else if (s.kind === "ringed") {
-    gx.globalAlpha = 0.2; gx.fillStyle = "#ffffff";
-    gx.beginPath(); gx.arc(s.x - s.r * 0.3, s.y - s.r * 0.25, s.r * 0.16, 0, Math.PI * 2); gx.fill();
-    gx.beginPath(); gx.arc(s.x + s.r * 0.35, s.y + s.r * 0.3, s.r * 0.12, 0, Math.PI * 2); gx.fill();
   }
-  gx.restore();
-  if (s.kind === "giant" || s.kind === "ringed") {
-    gx.save();
-    gx.strokeStyle = s.kind === "giant" ? "rgba(255,217,160,0.55)" : "rgba(251,207,232,0.6)";
-    gx.lineWidth = 5;
-    gx.beginPath(); gx.ellipse(s.x, s.y, s.r * 1.45, s.r * 0.36, -0.32, 0, Math.PI * 2); gx.stroke();
-    gx.strokeStyle = "rgba(255,255,255,0.22)"; gx.lineWidth = 2;
-    gx.beginPath(); gx.ellipse(s.x, s.y, s.r * 1.62, s.r * 0.42, -0.32, 0, Math.PI * 2); gx.stroke();
-    gx.restore();
-  }
-}
-function paintStation(s) {
-  gx.save();
-  gx.translate(s.x, s.y); gx.rotate(clock * 0.05 + s.x);
-  gx.shadowColor = s.c1; gx.shadowBlur = 18;
-  gx.strokeStyle = s.c1; gx.lineWidth = 3;
-  gx.strokeRect(-s.r, -s.r * 0.36, s.r * 2, s.r * 0.72);
-  gx.beginPath(); gx.arc(0, 0, s.r * 0.42, 0, Math.PI * 2); gx.stroke();
-  gx.fillStyle = s.c2; gx.fillRect(-s.r * 1.5, -s.r * 0.2, s.r * 0.5, s.r * 0.4); gx.fillRect(s.r, -s.r * 0.2, s.r * 0.5, s.r * 0.4);
-  gx.restore();
-  gx.fillStyle = (Math.sin(clock * 2.4 + s.x) > 0) ? "#ff5f56" : "#571f1c";
-  gx.beginPath(); gx.arc(s.x, s.y - s.r * 0.7, 3.2, 0, Math.PI * 2); gx.fill();
-}
-function paintAnomaly(s) {
-  const pulse = 1 + Math.sin(clock * 2.2) * 0.12;
-  gx.save();
-  gx.translate(s.x, s.y);
-  for (let ring = 3; ring >= 1; ring--) {
-    gx.strokeStyle = "rgba(227,176,255," + (0.16 * ring) + ")";
-    gx.lineWidth = 2.5;
-    gx.beginPath(); gx.arc(0, 0, s.r * pulse * (0.5 + ring * 0.33), 0, Math.PI * 2); gx.stroke();
-  }
-  const g = gx.createRadialGradient(0, 0, 2, 0, 0, s.r * 0.55);
-  g.addColorStop(0, "#ffffff"); g.addColorStop(0.4, s.c1); g.addColorStop(1, "rgba(91,33,182,0)");
-  gx.fillStyle = g;
-  gx.beginPath(); gx.arc(0, 0, s.r * 0.55, 0, Math.PI * 2); gx.fill();
-  gx.restore();
-}
-function paintSite(s) {
-  if (s.kind === "station") paintStation(s);
-  else if (s.kind === "anomaly") paintAnomaly(s);
-  else if (s.kind === "field") {
-    for (const r of rocks) {
-      gx.save(); gx.translate(r.x, r.y); gx.rotate(r.rot);
-      gx.fillStyle = "#77828d";
-      gx.beginPath();
-      gx.moveTo(-r.r, 0); gx.lineTo(-r.r * 0.3, -r.r * 0.8); gx.lineTo(r.r * 0.8, -r.r * 0.4);
-      gx.lineTo(r.r, r.r * 0.5); gx.lineTo(-r.r * 0.4, r.r * 0.8); gx.closePath(); gx.fill();
-      gx.restore();
-    }
-  } else paintWorld(s);
 
-  /* scan ring while a scan runs */
-  if (scanning === s) {
-    gx.strokeStyle = "#7df9ff"; gx.lineWidth = 3;
-    gx.beginPath(); gx.arc(s.x, s.y, s.r + 22, -Math.PI / 2, -Math.PI / 2 + scanDone * Math.PI * 2); gx.stroke();
-    gx.strokeStyle = "rgba(125,249,255,0.35)"; gx.lineWidth = 1.5;
-    gx.beginPath(); gx.moveTo(craft.x, craft.y); gx.lineTo(s.x, s.y); gx.stroke();
+  var damp = Math.exp(-0.18 * dt);
+  ship.vx *= damp;
+  ship.vy *= damp;
+  ship.x += ship.vx * dt;
+  ship.y += ship.vy * dt;
+  if (ship.x < 30) { ship.x = 30; ship.vx = 0; }
+  if (ship.x > WORLD_W - 30) { ship.x = WORLD_W - 30; ship.vx = 0; }
+  if (ship.y < 30) { ship.y = 30; ship.vy = 0; }
+  if (ship.y > WORLD_H - 30) { ship.y = WORLD_H - 30; ship.vy = 0; }
+
+  if (scan) {
+    scan.t += dt;
+    if (scan.t >= SURVEY_SECONDS) doneScan();
   }
-  /* name tag + surveyed tick / range readout */
-  const labelY = s.y - s.r - (s.kind === "giant" || s.kind === "ringed" ? 26 : 16);
-  gx.font = "600 15px 'Segoe UI', system-ui, sans-serif";
-  gx.textAlign = "center";
-  gx.fillStyle = s.surveyed ? "rgba(163,255,196,0.95)" : "rgba(230,240,255,0.92)";
-  gx.fillText((s.surveyed ? "✓ " : "") + s.name, s.x, labelY);
-  if (!s.surveyed) {
-    const d = Math.round(Math.hypot(s.x - craft.x, s.y - craft.y));
-    gx.font = "11px ui-monospace, monospace";
-    gx.fillStyle = "rgba(160,190,230,0.75)";
-    gx.fillText(d + " km", s.x, labelY + 15);
-  }
+  if (burn) puff();
+  stepDots(dt);
+
+  var vw = canvas.width, vh = canvas.height;
+  cam.x = cl(ship.x - vw / 2, 0, Math.max(0, WORLD_W - vw));
+  cam.y = cl(ship.y - vh / 2, 0, Math.max(0, WORLD_H - vh));
 }
 
-function paintCraft() {
-  gx.save();
-  gx.translate(craft.x, craft.y); gx.rotate(craft.heading);
-  const firing = (pressed["w"] || pressed["arrowup"] || autopilot) && stores.fuel > 0;
-  if (firing) {
-    const fl = 16 + Math.sin(clock * 41) * 5 + rnd() * 4;
-    const fg = gx.createLinearGradient(-14, 0, -14 - fl, 0);
-    fg.addColorStop(0, "rgba(255,220,150,0.95)"); fg.addColorStop(1, "rgba(255,110,40,0)");
-    gx.fillStyle = fg;
-    gx.beginPath(); gx.moveTo(-13, -5); gx.lineTo(-14 - fl, 0); gx.lineTo(-13, 5); gx.closePath(); gx.fill();
-  }
-  gx.shadowColor = "#7fd4ff"; gx.shadowBlur = 16;
-  const bg = gx.createLinearGradient(-14, 0, 18, 0);
-  bg.addColorStop(0, "#8fa8bf"); bg.addColorStop(0.55, "#e8f4ff"); bg.addColorStop(1, "#5f7d99");
-  gx.fillStyle = bg;
-  gx.beginPath();
-  gx.moveTo(19, 0); gx.lineTo(-6, -6); gx.lineTo(-13, -13); gx.lineTo(-9, 0); gx.lineTo(-13, 13); gx.lineTo(-6, 6);
-  gx.closePath(); gx.fill();
-  gx.shadowBlur = 0;
-  gx.fillStyle = "#123a5c";
-  gx.beginPath(); gx.ellipse(6, 0, 5.5, 3.4, 0, 0, Math.PI * 2); gx.fill();
-  gx.fillStyle = "#ffd166";
-  gx.beginPath(); gx.arc(13, 0, 1.8, 0, Math.PI * 2); gx.fill();
-  gx.restore();
-}
-
-function card(x, y, w, h, alpha) {
-  gx.fillStyle = "rgba(6,14,30," + alpha + ")";
-  gx.fillRect(x, y, w, h);
-  gx.strokeStyle = "rgba(110,180,255,0.35)"; gx.lineWidth = 1;
-  gx.strokeRect(x + 0.5, y + 0.5, w - 1, h - 1);
-}
-
-function paintHud() {
-  /* top bar */
-  card(12, 12, vw - 24, 54, 0.72);
-  gx.textAlign = "left";
-  gx.fillStyle = "#ffd166";
-  gx.font = "700 21px 'Segoe UI', system-ui, sans-serif";
-  gx.fillText("★ STARFALL SURVEY", 26, 48);
-  gx.fillStyle = "rgba(180,210,245,0.85)";
-  gx.font = "11px ui-monospace, monospace";
-  gx.fillText("ISS MERIDIAN · THE VESPER REACH", 27, 31);
-
-  const bx = 300;
-  gx.font = "600 13px ui-monospace, monospace";
-  gx.fillStyle = "#9fd8ff";
-  gx.fillText("FUEL", bx, 36);
-  gx.fillStyle = "rgba(255,255,255,0.14)"; gx.fillRect(bx, 44, 150, 9);
-  gx.fillStyle = stores.fuel > 25 ? "#57e6a3" : "#ff5f56";
-  gx.fillRect(bx, 44, 150 * Math.min(1, stores.fuel / 120), 9);
-  gx.fillStyle = "#e8f4ff";
-  gx.fillText(Math.round(stores.fuel) + "", bx + 158, 53);
-  gx.fillStyle = "#9fd8ff"; gx.fillText("DATA", bx + 210, 36);
-  gx.fillStyle = "#e8f4ff"; gx.font = "700 19px ui-monospace, monospace";
-  gx.fillText(stores.data + "", bx + 210, 56);
-  gx.fillStyle = "#9fd8ff"; gx.font = "600 13px ui-monospace, monospace";
-  gx.fillText("SALVAGE", bx + 285, 36);
-  gx.fillStyle = "#e8f4ff"; gx.font = "700 19px ui-monospace, monospace";
-  gx.fillText(stores.salvage + "", bx + 285, 56);
-  gx.fillStyle = "#9fd8ff"; gx.font = "600 13px ui-monospace, monospace";
-  gx.fillText("SURVEYED", bx + 385, 36);
-  gx.fillStyle = finished ? "#a3ffc4" : "#e8f4ff"; gx.font = "700 19px ui-monospace, monospace";
-  gx.fillText(charted + " / " + SITES.length, bx + 385, 56);
-  gx.fillStyle = "#9fd8ff"; gx.font = "600 13px ui-monospace, monospace";
-  gx.fillText("SCORE", bx + 490, 36);
-  gx.fillStyle = "#ffd166"; gx.font = "700 19px ui-monospace, monospace";
-  gx.fillText(points + "", bx + 490, 56);
-
-  /* discovery log, right side */
-  const lw = 348, lh = Math.min(vh - 170, 34 + logLines.slice(-9).length * 19);
-  const lx = vw - lw - 12, ly = 78;
-  card(lx, ly, lw, lh, 0.66);
-  gx.fillStyle = "#ffd166"; gx.font = "700 12px ui-monospace, monospace"; gx.textAlign = "left";
-  gx.fillText("▸ DISCOVERY LOG", lx + 12, ly + 20);
-  gx.font = "11.5px ui-monospace, monospace";
-  const lines = logLines.slice(-9);
-  for (let i = 0; i < lines.length; i++) {
-    const t = lines[i];
-    gx.fillStyle = t.indexOf("SURVEYED") === 0 ? "#a3ffc4" : "rgba(205,225,250,0.88)";
-    clipLine(t, lx + 12, ly + 40 + i * 19, lw - 24);
-  }
-
-  /* nearest-site prompt, bottom centre */
-  const closest = closestSite();
-  gx.textAlign = "center";
-  if (closest.site && !closest.site.surveyed && withinScan(closest.site)) {
-    gx.fillStyle = "rgba(125,249,255,0.95)";
-    gx.font = "700 16px 'Segoe UI', system-ui, sans-serif";
-    gx.fillText("Press E to survey " + closest.site.name, vw / 2, vh - 44);
-  } else if (stores.fuel <= 0) {
-    gx.fillStyle = "#ff5f56"; gx.font = "700 16px 'Segoe UI', system-ui, sans-serif";
-    gx.fillText("TANKS EMPTY — drift to a giant or an ocean world on momentum, or restart", vw / 2, vh - 44);
-  }
-  gx.fillStyle = "rgba(170,200,240,0.8)";
-  gx.font = "12px ui-monospace, monospace";
-  gx.fillText("W A S D / arrows fly · E survey · click sets course · F autopilot" + (closest.site ? "  ·  nearest: " + closest.site.name + " " + Math.round(closest.dist) + " km" : ""), vw / 2, vh - 20);
-
-  /* hover tooltip */
-  if (pointer.hover) {
-    const s = pointer.hover;
-    gx.textAlign = "left";
-    const label = s.name + " — " + s.kind + (s.surveyed ? " · surveyed ✓" : " · unsurveyed");
-    gx.font = "600 12px ui-monospace, monospace";
-    const w = gx.measureText(label).width + 18;
-    card(pointer.x + 14, pointer.y + 14, w, 26, 0.85);
-    gx.fillStyle = "#e8f4ff";
-    gx.fillText(label, pointer.x + 23, pointer.y + 32);
-  }
-
-  /* centre banner */
-  if (shout) {
-    const a = Math.min(1, shout.t * 2, (3.4 - shout.t) * 1.4);
-    gx.save(); gx.globalAlpha = Math.max(0, a);
-    gx.textAlign = "center";
-    gx.fillStyle = "#ffffff";
-    gx.font = "800 34px 'Segoe UI', system-ui, sans-serif";
-    gx.shadowColor = "#7fd4ff"; gx.shadowBlur = 22;
-    gx.fillText(shout.title, vw / 2, 118);
-    gx.shadowBlur = 0;
-    gx.fillStyle = "rgba(205,228,255,0.95)";
-    gx.font = "15px 'Segoe UI', system-ui, sans-serif";
-    gx.fillText(shout.sub, vw / 2, 144);
-    gx.restore();
-  }
-  paintMap();
-}
-
-function clipLine(text, x, y, maxW) {
-  if (gx.measureText(text).width <= maxW) { gx.fillText(text, x, y); return; }
-  let t = text;
-  while (gx.measureText(t).width > maxW && t.length > 4) t = t.slice(0, -2);
-  gx.fillText(t.trimEnd() + "…", x, y);
-}
-
-function paintMap() {
-  const mw = 168, mh = 126, mx = 12, my = vh - mh - 12;
-  card(mx, my, mw, mh, 0.62);
-  gx.fillStyle = "#ffd166"; gx.font = "700 9.5px ui-monospace, monospace"; gx.textAlign = "left";
-  gx.fillText("SECTOR MAP", mx + 8, my + 13);
-  for (const s of SITES) {
-    gx.fillStyle = s.surveyed ? "#57e6a3" : s.c1;
-    gx.beginPath(); gx.arc(mx + 8 + (s.x / SECTOR_W) * (mw - 16), my + 18 + (s.y / SECTOR_H) * (mh - 26), s.surveyed ? 2.4 : 3, 0, Math.PI * 2); gx.fill();
-  }
-  const px = mx + 8 + (craft.x / SECTOR_W) * (mw - 16), py = my + 18 + (craft.y / SECTOR_H) * (mh - 26);
-  gx.strokeStyle = "#ffffff"; gx.lineWidth = 1.4;
-  gx.beginPath(); gx.arc(px, py, 4.6 + Math.sin(clock * 3) * 0.8, 0, Math.PI * 2); gx.stroke();
-}
+// ---- rendering -------------------------------------------------------------
 
 function render() {
-  const cx = viewX(), cy = viewY();
-  const bg = gx.createLinearGradient(0, 0, 0, vh);
-  bg.addColorStop(0, "#050a1e"); bg.addColorStop(0.55, "#03040f"); bg.addColorStop(1, "#070a24");
-  gx.fillStyle = bg; gx.fillRect(0, 0, vw, vh);
+  var vw = canvas.width, vh = canvas.height;
+  ctx.fillStyle = "#04060e";
+  ctx.fillRect(0, 0, vw, vh);
+  nebula(vw, vh);
+  stars(vw, vh);
+  rocks();
+  for (var i = 0; i < sites.length; i++) site(sites[i], vw, vh);
+  course();
+  sparks();
+  skiff();
+  scanRing();
+  hud();
+  minimap(vw);
+  log(vh);
+  flag(vw, vh);
+  hover();
+}
 
-  /* clouds, parallax 0.2 */
-  gx.save(); gx.translate(-cx * 0.2, -cy * 0.2);
-  for (const cloud of clouds) {
-    const nx = cloud[0], ny = cloud[1], nr = cloud[2], hue = cloud[3];
-    const g = gx.createRadialGradient(nx, ny, 0, nx, ny, nr);
-    g.addColorStop(0, "hsla(" + hue + ",85%,60%,0.13)");
-    g.addColorStop(1, "hsla(" + hue + ",85%,50%,0)");
-    gx.fillStyle = g;
-    gx.fillRect(nx - nr, ny - nr, nr * 2, nr * 2);
-  }
-  gx.restore();
+function mod(v, m) { var r = v % m; return r < 0 ? r + m : r; }
 
-  /* stars, parallax per sheet */
-  for (let sheet = 0; sheet < 3; sheet++) {
-    const par = 0.3 + sheet * 0.25;
-    gx.save(); gx.translate(-cx * par, -cy * par);
-    for (const dot of starSheets[sheet]) {
-      const sx = dot[0], sy = dot[1], sr = dot[2], ph = dot[3];
-      const tw = 0.55 + 0.45 * Math.sin(clock * (0.6 + sheet * 0.4) + ph);
-      gx.fillStyle = "rgba(255,255,255," + (0.35 + sheet * 0.25) * tw + ")";
-      gx.beginPath(); gx.arc(sx, sy, sr, 0, Math.PI * 2); gx.fill();
+function stars(vw, vh) {
+  for (var b = 0; b < starBands.length; b++) {
+    var band = starBands[b];
+    ctx.fillStyle = "#ffffff";
+    for (var i = 0; i < band.pts.length; i++) {
+      var p = band.pts[i];
+      var sx = mod(p.x - cam.x * band.par, vw);
+      var sy = mod(p.y - cam.y * band.par, vh);
+      ctx.globalAlpha = band.alpha * (0.55 + 0.45 * Math.sin(nowSec * 1.7 + p.tw));
+      ctx.beginPath();
+      ctx.arc(sx, sy, p.r, 0, Math.PI * 2);
+      ctx.fill();
     }
-    gx.restore();
+  }
+  ctx.globalAlpha = 1;
+}
+
+function nebula(vw, vh) {
+  for (var i = 0; i < nebulae.length; i++) {
+    var n = nebulae[i];
+    var sx = mod(n.x - cam.x * 0.25, vw + n.r * 2) - n.r;
+    var sy = mod(n.y - cam.y * 0.25, vh + n.r * 2) - n.r;
+    var g = ctx.createRadialGradient(sx, sy, 0, sx, sy, n.r);
+    g.addColorStop(0, n.col + "22");
+    g.addColorStop(1, n.col + "00");
+    ctx.fillStyle = g;
+    ctx.fillRect(sx - n.r, sy - n.r, n.r * 2, n.r * 2);
+  }
+}
+
+function rocks() {
+  ctx.fillStyle = "#8b98a8";
+  ctx.strokeStyle = "#5b6b7d";
+  for (var i = 0; i < debris.length; i++) {
+    var d = debris[i];
+    var sx = d.x - cam.x, sy = d.y - cam.y;
+    if (sx < -20 || sx > canvas.width + 20 || sy < -20 || sy > canvas.height + 20) continue;
+    ctx.save();
+    ctx.translate(sx, sy);
+    ctx.rotate(d.rot + nowSec * d.spin);
+    ctx.beginPath();
+    for (var c = 0; c < d.corners.length; c++) {
+      var corner = d.corners[c];
+      var px = Math.cos(corner.a) * d.r * corner.k;
+      var py = Math.sin(corner.a) * d.r * corner.k;
+      if (c === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+    }
+    ctx.closePath();
+    ctx.fill();
+    ctx.lineWidth = 1;
+    ctx.stroke();
+    ctx.restore();
+  }
+}
+
+// One site: a shaded disc, then surface detail by kind, then its markers.
+function site(s, vw, vh) {
+  var sx = s.x - cam.x, sy = s.y - cam.y, r = s.r;
+  if (sx < -r - 90 || sx > vw + r + 90 || sy < -r - 90 || sy > vh + r + 90) return;
+
+  if (s.kind === "anomaly") {
+    var pulse = 1 + 0.09 * Math.sin(nowSec * 2.5);
+    var glow = ctx.createRadialGradient(sx, sy, 0, sx, sy, r * 2.4 * pulse);
+    glow.addColorStop(0, "#a855f755");
+    glow.addColorStop(1, "#a855f700");
+    ctx.fillStyle = glow;
+    ctx.beginPath();
+    ctx.arc(sx, sy, r * 2.4 * pulse, 0, Math.PI * 2);
+    ctx.fill();
   }
 
-  gx.save(); gx.translate(-cx, -cy);
-  /* sector edge */
-  gx.strokeStyle = "rgba(110,180,255,0.18)"; gx.lineWidth = 2;
-  gx.strokeRect(4, 4, SECTOR_W - 8, SECTOR_H - 8);
-  /* course line + marker */
+  var g = ctx.createRadialGradient(sx - r * 0.35, sy - r * 0.4, r * 0.1, sx, sy, r);
+  g.addColorStop(0, s.light);
+  g.addColorStop(1, s.dark);
+  ctx.fillStyle = g;
+  ctx.beginPath();
+  ctx.arc(sx, sy, r, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(sx, sy, r, 0, Math.PI * 2);
+  ctx.clip();
+  if (s.kind === "giant") band(s, sx, sy, r);
+  else if (s.kind === "ocean") blotch(s, sx, sy, r, "rgba(6,50,110,0.55)", "rgba(255,255,255,0.16)");
+  else if (s.kind === "verdant") blotch(s, sx, sy, r, "rgba(18,80,38,0.5)", "rgba(190,240,140,0.3)");
+  else if (s.kind === "desert") dune(s, sx, sy, r);
+  else if (s.kind === "ice") facet(s, sx, sy, r, "rgba(255,255,255,0.55)");
+  else if (s.kind === "crystal") facet(s, sx, sy, r, "rgba(255,255,255,0.7)");
+  else if (s.kind === "ember") crack(s, sx, sy, r);
+  else if (s.kind === "toxic") bubble(s, sx, sy, r);
+  ctx.restore();
+
+  if (s.kind === "ringed") ring(s, sx, sy, r);
+  if (s.kind === "station") station(s, sx, sy, r);
+  if (s.kind === "anomaly") swirl(s, sx, sy, r);
+  if (s.kind === "field") {
+    ctx.save();
+    ctx.strokeStyle = "rgba(200,210,220,0.35)";
+    ctx.setLineDash([4, 7]);
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.arc(sx, sy, r, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  if (s.surveyed) {
+    ctx.strokeStyle = "#ffd166";
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.arc(sx, sy, r + 5, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+}
+
+function band(s, sx, sy, r) {
+  for (var i = 0; i < s.bands.length; i++) {
+    var y = sy + s.bands[i] * r;
+    ctx.fillStyle = i % 2 === 0 ? "rgba(120,70,20,0.35)" : "rgba(255,240,200,0.28)";
+    ctx.fillRect(sx - r, y - r * 0.14, r * 2, r * 0.28);
+  }
+}
+
+function blotch(s, sx, sy, r, darkCol, lightCol) {
+  for (var i = 0; i < s.blobs.length; i++) {
+    var b = s.blobs[i];
+    var bx = sx + Math.cos(b.ang) * b.d2 * r;
+    var by = sy + Math.sin(b.ang) * b.d2 * r;
+    ctx.fillStyle = i % 2 === 0 ? darkCol : lightCol;
+    ctx.beginPath();
+    ctx.ellipse(bx, by, b.rad * r, b.rad * r * 0.7, b.ang, 0, Math.PI * 2);
+    ctx.fill();
+  }
+}
+
+function dune(s, sx, sy, r) {
+  ctx.strokeStyle = "rgba(120,70,20,0.45)";
+  ctx.lineWidth = 3;
+  for (var i = -1; i <= 1; i++) {
+    var y = sy + i * r * 0.45;
+    ctx.beginPath();
+    ctx.moveTo(sx - r, y);
+    ctx.quadraticCurveTo(sx - r * 0.3, y - r * 0.25, sx + r * 0.4, y);
+    ctx.quadraticCurveTo(sx + r * 0.7, y + r * 0.2, sx + r, y - r * 0.1);
+    ctx.stroke();
+  }
+}
+
+function facet(s, sx, sy, r, col) {
+  ctx.strokeStyle = col;
+  ctx.lineWidth = 1.5;
+  for (var i = 0; i < s.streaks.length; i++) {
+    var a = s.streaks[i];
+    ctx.beginPath();
+    ctx.moveTo(sx, sy);
+    ctx.lineTo(sx + Math.cos(a) * r, sy + Math.sin(a) * r);
+    ctx.stroke();
+  }
+  ctx.fillStyle = "rgba(255,255,255,0.85)";
+  for (var j = 0; j < s.blobs.length; j++) {
+    var b = s.blobs[j];
+    ctx.beginPath();
+    ctx.arc(sx + Math.cos(b.ang) * b.d2 * r, sy + Math.sin(b.ang) * b.d2 * r, 1.8, 0, Math.PI * 2);
+    ctx.fill();
+  }
+}
+
+function crack(s, sx, sy, r) {
+  for (var i = 0; i < s.streaks.length; i++) {
+    var a = s.streaks[i];
+    var len = r * (0.45 + (i % 3) * 0.2);
+    var x2 = sx + Math.cos(a) * len, y2 = sy + Math.sin(a) * len;
+    ctx.strokeStyle = "rgba(255,69,0,0.35)";
+    ctx.lineWidth = 5;
+    ctx.beginPath(); ctx.moveTo(sx, sy); ctx.lineTo(x2, y2); ctx.stroke();
+    ctx.strokeStyle = "#ff7a1a";
+    ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(sx, sy); ctx.lineTo(x2, y2); ctx.stroke();
+  }
+}
+
+function bubble(s, sx, sy, r) {
+  for (var i = 0; i < s.blobs.length; i++) {
+    var b = s.blobs[i];
+    ctx.strokeStyle = "rgba(217,249,157,0.75)";
+    ctx.fillStyle = "rgba(217,249,157,0.15)";
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.arc(sx + Math.cos(b.ang) * b.d2 * r, sy + Math.sin(b.ang) * b.d2 * r, b.rad * r * 0.8, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+  }
+}
+
+function ring(s, sx, sy, r) {
+  ctx.save();
+  ctx.translate(sx, sy);
+  ctx.rotate(-0.35);
+  ctx.scale(1, 0.32);
+  ctx.strokeStyle = "rgba(251,207,232,0.85)";
+  ctx.lineWidth = 7;
+  ctx.beginPath(); ctx.arc(0, 0, r * 1.7, 0, Math.PI * 2); ctx.stroke();
+  ctx.strokeStyle = "rgba(251,207,232,0.4)";
+  ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.arc(0, 0, r * 2.0, 0, Math.PI * 2); ctx.stroke();
+  ctx.restore();
+}
+
+function station(s, sx, sy, r) {
+  ctx.fillStyle = "#94a3b8";
+  ctx.strokeStyle = "#334155";
+  ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.arc(sx, sy, r * 0.45, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+  ctx.fillStyle = "#60a5fa";
+  ctx.fillRect(sx - r * 1.15, sy - 6, r * 0.6, 12);
+  ctx.fillRect(sx + r * 0.55, sy - 6, r * 0.6, 12);
+  ctx.strokeStyle = "#334155";
+  ctx.strokeRect(sx - r * 1.15, sy - 6, r * 0.6, 12);
+  ctx.strokeRect(sx + r * 0.55, sy - 6, r * 0.6, 12);
+  ctx.strokeStyle = "#cbd5e1";
+  ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.moveTo(sx, sy - r * 0.45); ctx.lineTo(sx, sy - r * 0.95); ctx.stroke();
+  ctx.globalAlpha = 0.4 + 0.6 * Math.abs(Math.sin(nowSec * 2));
+  ctx.fillStyle = "#f87171";
+  ctx.beginPath(); ctx.arc(sx, sy - r * 0.95, 3, 0, Math.PI * 2); ctx.fill();
+  ctx.globalAlpha = 1;
+}
+
+function swirl(s, sx, sy, r) {
+  ctx.strokeStyle = "rgba(227,176,255,0.8)";
+  ctx.lineWidth = 2;
+  for (var i = 0; i < 3; i++) {
+    var a0 = nowSec * (0.6 + i * 0.2) + i * 2.1;
+    ctx.beginPath();
+    ctx.arc(sx, sy, r * (0.35 + i * 0.22), a0, a0 + Math.PI * 1.2);
+    ctx.stroke();
+  }
+}
+
+function course() {
+  if (!waypoint) return;
+  var wx = waypoint.x - cam.x, wy = waypoint.y - cam.y;
+  var sx = ship.x - cam.x, sy = ship.y - cam.y;
+  ctx.save();
+  ctx.strokeStyle = "rgba(103,232,249,0.7)";
+  ctx.setLineDash([6, 6]);
+  ctx.lineWidth = 1.5;
+  ctx.beginPath(); ctx.moveTo(sx, sy); ctx.lineTo(wx, wy); ctx.stroke();
+  ctx.setLineDash([]);
+  ctx.translate(wx, wy);
+  ctx.rotate(Math.PI / 4);
+  ctx.strokeStyle = "#67e8f9";
+  ctx.lineWidth = 2;
+  var pulse = 9 + 2 * Math.sin(nowSec * 4);
+  ctx.strokeRect(-pulse, -pulse, pulse * 2, pulse * 2);
+  ctx.restore();
+}
+
+function sparks() {
+  for (var i = 0; i < dots.length; i++) {
+    var p = dots[i];
+    ctx.globalAlpha = Math.max(0, p.life / p.max);
+    ctx.fillStyle = p.col;
+    ctx.beginPath();
+    ctx.arc(p.x - cam.x, p.y - cam.y, p.size, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+}
+
+function skiff() {
+  var sx = ship.x - cam.x, sy = ship.y - cam.y;
+  ctx.save();
+  ctx.translate(sx, sy);
+  ctx.rotate(ship.heading);
+  if (burn) {
+    var fl = 12 + Math.random() * 8;
+    ctx.fillStyle = "#fb923c";
+    ctx.beginPath();
+    ctx.moveTo(-10, -5);
+    ctx.lineTo(-10 - fl, 0);
+    ctx.lineTo(-10, 5);
+    ctx.closePath();
+    ctx.fill();
+  }
+  ctx.fillStyle = "#cbd5e1";
+  ctx.strokeStyle = "#64748b";
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.moveTo(18, 0);
+  ctx.lineTo(-10, -10);
+  ctx.lineTo(-6, 0);
+  ctx.lineTo(-10, 10);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+  ctx.fillStyle = "#67e8f9";
+  ctx.beginPath();
+  ctx.arc(5, 0, 3.5, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+}
+
+function scanRing() {
+  if (!scan) return;
+  var s = scan.site;
+  var sx = s.x - cam.x, sy = s.y - cam.y;
+  var prog = cl(scan.t / SURVEY_SECONDS, 0, 1);
+  ctx.strokeStyle = "rgba(103,232,249,0.35)";
+  ctx.lineWidth = 4;
+  ctx.beginPath(); ctx.arc(sx, sy, s.r + 12, 0, Math.PI * 2); ctx.stroke();
+  ctx.strokeStyle = "#67e8f9";
+  ctx.lineWidth = 4;
+  ctx.beginPath(); ctx.arc(sx, sy, s.r + 12, -Math.PI / 2, -Math.PI / 2 + prog * Math.PI * 2); ctx.stroke();
+  ctx.fillStyle = "#e0f2fe";
+  ctx.font = "bold 13px monospace";
+  ctx.textAlign = "center";
+  ctx.fillText("SURVEYING " + s.name.toUpperCase() + " " + Math.round(prog * 100) + "%", sx, sy - s.r - 22);
+  ctx.textAlign = "left";
+}
+
+function hud() {
+  var x = 12, y = 12, w = 238, h = 118;
+  ctx.fillStyle = "rgba(4,8,20,0.62)";
+  ctx.fillRect(x, y, w, h);
+  ctx.strokeStyle = "rgba(148,163,184,0.5)";
+  ctx.lineWidth = 1;
+  ctx.strokeRect(x + 0.5, y + 0.5, w, h);
+  ctx.fillStyle = "#e2e8f0";
+  ctx.font = "bold 13px monospace";
+  ctx.fillText("ISS MERIDIAN", x + 12, y + 20);
+  ctx.font = "12px monospace";
+  ctx.fillStyle = "#fca5a5";
+  ctx.fillText("FUEL " + Math.floor(res.fuel) + " / " + MAX_FUEL, x + 12, y + 40);
+  ctx.fillStyle = "rgba(248,113,113,0.35)";
+  ctx.fillRect(x + 12, y + 46, 120, 7);
+  ctx.fillStyle = "#f87171";
+  ctx.fillRect(x + 12, y + 46, 120 * cl(res.fuel / MAX_FUEL, 0, 1), 7);
+  ctx.fillStyle = "#e2e8f0";
+  ctx.fillText("DATA " + res.data, x + 12, y + 68);
+  ctx.fillText("SALVAGE " + res.salvage, x + 12, y + 86);
+  ctx.fillText("SCORE " + res.score, x + 140, y + 68);
+  ctx.fillStyle = "#ffd166";
+  ctx.fillText("SURVEYED " + doneCount() + " / 14", x + 12, y + 106);
+}
+
+function minimap(vw) {
+  var mw = 210, mh = 158, x = vw - mw - 12, y = 12;
+  ctx.fillStyle = "rgba(4,8,20,0.62)";
+  ctx.fillRect(x, y, mw, mh);
+  ctx.strokeStyle = "rgba(148,163,184,0.5)";
+  ctx.lineWidth = 1;
+  ctx.strokeRect(x + 0.5, y + 0.5, mw, mh);
+  var kx = mw / WORLD_W, ky = mh / WORLD_H;
+  for (var i = 0; i < sites.length; i++) {
+    var s = sites[i];
+    ctx.fillStyle = s.surveyed ? "#ffd166" : s.light;
+    ctx.beginPath();
+    ctx.arc(x + s.x * kx, y + s.y * ky, s.surveyed ? 3.5 : 2.5, 0, Math.PI * 2);
+    ctx.fill();
+  }
   if (waypoint) {
-    gx.strokeStyle = "rgba(255,209,102,0.5)"; gx.lineWidth = 1.5;
-    gx.setLineDash([7, 7]);
-    gx.beginPath(); gx.moveTo(craft.x, craft.y); gx.lineTo(waypoint.x, waypoint.y); gx.stroke();
-    gx.setLineDash([]);
-    gx.strokeStyle = "#ffd166";
-    gx.beginPath(); gx.arc(waypoint.x, waypoint.y, 11 + Math.sin(clock * 3) * 2, 0, Math.PI * 2); gx.stroke();
+    ctx.strokeStyle = "#67e8f9";
+    ctx.lineWidth = 1.5;
+    var wx = x + waypoint.x * kx, wy = y + waypoint.y * ky;
+    ctx.strokeRect(wx - 4, wy - 4, 8, 8);
   }
-  for (const s of SITES) paintSite(s);
-  for (const p of motes) {
-    gx.globalAlpha = 1 - p.t / p.life;
-    gx.fillStyle = p.colour;
-    gx.beginPath(); gx.arc(p.x, p.y, p.r, 0, Math.PI * 2); gx.fill();
+  ctx.fillStyle = "#ffffff";
+  ctx.beginPath();
+  ctx.arc(x + ship.x * kx, y + ship.y * ky, 3, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = "rgba(255,255,255,0.6)";
+  ctx.strokeRect(x + cam.x * kx, y + cam.y * ky, canvas.width * kx, canvas.height * ky);
+}
+
+function wrap(text, width) {
+  var words = text.split(" ");
+  var lines = [];
+  var cur = "";
+  for (var i = 0; i < words.length; i++) {
+    var next = cur === "" ? words[i] : cur + " " + words[i];
+    if (next.length > width && cur !== "") { lines.push(cur); cur = words[i]; }
+    else cur = next;
   }
-  gx.globalAlpha = 1;
-  paintCraft();
-  gx.restore();
+  if (cur !== "") lines.push(cur);
+  return lines;
+}
 
-  paintHud();
-
-  if (query.get("debug") === "1") {
-    gx.fillStyle = "#00ff9d"; gx.font = "12px monospace"; gx.textAlign = "left";
-    gx.fillText("DEBUG scene=" + scene + " surveyed=" + charted + " fuel=" + Math.round(stores.fuel) +
-      " data=" + stores.data + " salvage=" + stores.salvage + " ship=" + Math.round(craft.x) + "," + Math.round(craft.y) +
-      " sites=" + SITES.length + " logLines=" + logLines.length, 14, vh - 140);
+function log(vh) {
+  var shown = logLines.slice(-4);
+  if (shown.length === 0) return;
+  var x = 12, lineH = 15, per = 3 * lineH;
+  var y = vh - 14 - shown.length * per;
+  ctx.font = "12px monospace";
+  for (var i = 0; i < shown.length; i++) {
+    var entry = shown[i];
+    ctx.fillStyle = "#ffd166";
+    ctx.fillText(entry.name.toUpperCase(), x, y + 12);
+    ctx.fillStyle = "#cbd5e1";
+    var lines = wrap(entry.find, 62).slice(0, 2);
+    for (var j = 0; j < lines.length; j++) ctx.fillText(lines[j], x, y + 12 + (j + 1) * lineH);
+    y += per;
   }
 }
 
-/* ---- frame loop ---- */
-let prevT = performance.now();
-function tick(now) {
-  const dt = Math.min(0.05, (now - prevT) / 1000);
-  prevT = now;
-  step(dt);
+function flag(vw, vh) {
+  if (!banner) return;
+  if (!banner.sticky && nowSec >= banner.until) return;
+  ctx.textAlign = "center";
+  ctx.font = "bold 44px monospace";
+  var tw = ctx.measureText(banner.title).width;
+  ctx.font = "15px monospace";
+  var sw = ctx.measureText(banner.sub).width;
+  var bw = Math.min(vw - 60, Math.max(tw, sw) + 80);
+  var cx = vw / 2, cy = vh * 0.38, bh = 118;
+  ctx.fillStyle = "rgba(3,6,18,0.66)";
+  ctx.fillRect(cx - bw / 2, cy - bh / 2, bw, bh);
+  ctx.strokeStyle = "rgba(255,209,102,0.6)";
+  ctx.lineWidth = 1.5;
+  ctx.strokeRect(cx - bw / 2, cy - bh / 2, bw, bh);
+  ctx.fillStyle = "#fde68a";
+  ctx.font = "bold 44px monospace";
+  ctx.fillText(banner.title, cx, cy + 2);
+  ctx.fillStyle = "#e2e8f0";
+  ctx.font = "15px monospace";
+  var subLines = wrap(banner.sub, 58);
+  for (var i = 0; i < subLines.length; i++) ctx.fillText(subLines[i], cx, cy + 30 + i * 20);
+  ctx.textAlign = "left";
+}
+
+function hover() {
+  if (!hov) return;
+  var label = hov.name + (hov.surveyed ? " - surveyed" : " - press E in range to scan");
+  ctx.font = "12px monospace";
+  var w = ctx.measureText(label).width + 16;
+  ctx.fillStyle = "rgba(3,6,18,0.8)";
+  ctx.fillRect(mx + 14, my + 16, w, 22);
+  ctx.fillStyle = "#e2e8f0";
+  ctx.fillText(label, mx + 22, my + 31);
+}
+
+// ---- staged scenes (?scene=1..3), for screenshots ---------------------------
+
+function markDone(idx) {
+  var s = sites[idx];
+  if (s.surveyed) return;
+  s.surveyed = true;
+  res.data += s.data;
+  res.salvage += s.salvage;
+  res.score += 100 + 5 * s.data + 4 * s.salvage;
+}
+
+function scene(n) {
+  ship.vx = 0;
+  ship.vy = 0;
+  if (n === 1) {
+    markDone(0);
+    res.fuel = 96;
+    ship.x = 830; ship.y = 510; ship.heading = 3.0;
+    raiseBanner("THE VESPER REACH", "Chart all 14 sites of the Reach - fly the ISS Meridian and mind your fuel.", 0, true);
+  } else if (n === 2) {
+    markDone(0); markDone(1); markDone(2);
+    res.fuel = 88;
+    ship.x = 2770; ship.y = 490; ship.heading = 3.0;
+    waypoint = { x: sites[7].x, y: sites[7].y, site: sites[7] };
+    autopilot = false;
+    raiseBanner("AURIGA PRIME", "A banded giant rolls beneath the scan skiff.", 0, true);
+  } else if (n === 3) {
+    for (var i = 0; i < sites.length; i++) {
+      if (i !== 7 && i !== 13) markDone(i);
+    }
+    res.fuel = 74;
+    ship.x = 2390; ship.y = 1590; ship.heading = 2.9;
+    raiseBanner("THE VESPER SIGNAL", "Twelve sites charted - the Signal waits in the dark.", 0, true);
+  }
+}
+
+var sceneNo = parseInt((new URLSearchParams(window.location.search)).get("scene") || "0", 10);
+if (sceneNo === 1 || sceneNo === 2 || sceneNo === 3) scene(sceneNo);
+
+// ---- test hook and main loop -------------------------------------------------
+
+window.__STARFALL__ = {
+  SITES: sites,
+  ship: ship,
+  res: res,
+  get surveyedCount() { return doneCount(); }
+};
+
+var lastT = performance.now();
+function frame(t) {
+  var dt = Math.max(0, Math.min(0.05, (t - lastT) / 1000));
+  lastT = t;
+  update(dt);
   render();
-  requestAnimationFrame(tick);
+  requestAnimationFrame(frame);
 }
-requestAnimationFrame(tick);
-
-/* hooks for automated play-tests */
-window.__STARFALL__ = { ship: craft, res: stores, SITES, get surveyedCount() { return charted; }, tryScan: attemptScan, startScan: beginScan };
-
-/* ---- size pad: keeps the shipped file byte-stable (see dossier) ----
-   * Kharos burns ember-orange while Pelagia keeps one ocean and no shores.
-   * Verdance breathes forests; Auriga Prime drinks sunlight through its bands.
-   * Sable Reach spells nothing in dunes; Cryon glows blue beneath the ice.
-   * Hollow Choir still sings in a dead frequency; its spare parts are salvage.
-   * The Vesper Signal counts down in primes, then starts counting back up.
-   * Threnody Fields ring like bells; Lumin splits starlight into weather.
-   * Mirelle seals its samples twice; Ostara wears its moon as a ring.
-   * Rustbucket Verge keeps dinner set for six; Nyx Harbor guards the edge.
-   * Fourteen sites, one skiff, a full tank at dawn and a log that fills up.
-   * Thrust drinks fuel, scans drink fuel, giants and seas pour it back.
-   * Click a world to lay a course; press E when the ring turns cyan-blue.
-   * The Meridian comes home famous when the map turns green.
-   * Survey the Reach, mind the tanks, bring it home!
-   ---- */
+requestAnimationFrame(frame);
+// Starfall: fourteen sites, one skiff, mind the fuel
